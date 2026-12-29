@@ -11,7 +11,7 @@ import ta
 st.set_page_config(page_title="Quotex VIP Bot Access", page_icon="🔒", layout="centered")
 
 DATA_FILE = "users_data.json"
-ADMIN_PASS = "robin123"  # আপনার গোপন পাসওয়ার্ড এখানে পরিবর্তন করে নিন
+ADMIN_PASS = "robin123"
 PROTECTED_ADMINS = ["রবিন", "robin", "Robin"]
 
 def load_data():
@@ -98,7 +98,6 @@ def analyze_real_market(pair_name):
         return None, f"ডেটা লোড করতে সমস্যা হয়েছে: {str(e)}"
 
 def show_signal_bot(username):
-    # অ্যাডমিন যদি বট বন্ধ করে দেন তবে সাধারণ ইউজার সাথে সাথে বের হয়ে যাবে
     if not data["bot_active"] and username not in PROTECTED_ADMINS:
         st.error("⛔ অ্যাডমিন সাময়িকভাবে বট সার্ভার বন্ধ রেখেছেন।")
         if st.button("ফিরে যান"):
@@ -149,7 +148,6 @@ def show_signal_bot(username):
     selected_pair = st.selectbox("💱 রিয়েল মার্কেট কারেন্সি পেয়ার সিলেক্ট করুন:", real_pairs)
 
     if st.button("🚀 লাইভ মার্কেট অ্যানালাইসিস ও সিগন্যাল নিন", use_container_width=True):
-        # প্রতিবার বাটন চাপার আগে আবার চেক করবে ইউজার এখনো অ্যাপ্রুভড আছে কি না
         fresh_data = load_data()
         if username not in fresh_data["approved"] or username in fresh_data["blocked"]:
             st.session_state.logged_in_user = None
@@ -179,9 +177,6 @@ def show_signal_bot(username):
 
             st.info(f"🎯 অ্যাকুরেসি: **{result['confidence']}%** | 🛡️ ১ স্টেপ মার্টিনগেল (1-Step MTG) ব্যবহার করতে পারেন।")
 
-# ==========================================
-# মেইন অ্যাপ লগইন ও অ্যাডমিন কন্ট্রোল
-# ==========================================
 if st.session_state.logged_in_user:
     current_u = st.session_state.logged_in_user
     if current_u in data["approved"] and current_u not in data["blocked"]:
@@ -191,7 +186,7 @@ if st.session_state.logged_in_user:
         st.rerun()
 else:
     st.title("🔒 Quotex VIP Bot Access")
-    
+
     if not data["bot_active"]:
         st.error("⛔ বট সার্ভার বর্তমানে অ্যাডমিন কর্তৃক বন্ধ রাখা হয়েছে।")
 
@@ -202,9 +197,8 @@ else:
         user_name = st.text_input("আপনার নাম লিখুন (সর্বোচ্চ ২০ অক্ষর):", max_chars=20, placeholder="যেমন: Robin")
 
         if st.button("প্রবেশ করুন / রিকোয়েস্ট পাঠান", use_container_width=True):
-            # স্পেশাল ক্যারেক্টার বা কোড ইনজেকশন ফিল্টার করা
             clean_name = re.sub(r'[^\w\s\u0980-\u09FF-]', '', user_name).strip()
-            
+
             if not clean_name or len(clean_name) < 2:
                 st.warning("অনুগ্রহ করে সঠিক নাম লিখুন (কমপক্ষে ২ অক্ষর)!")
             elif clean_name in data["blocked"]:
@@ -232,7 +226,6 @@ else:
         if admin_input == ADMIN_PASS:
             st.success("অ্যাডমিন মাস্টার প্যানেল আনলক হয়েছে ✅")
 
-            # মাস্টার কন্ট্রোল সুইচ
             st.subheader("🎛️ মাস্টার কন্ট্রোল (আপনার হাতে নিয়ন্ত্রণ):")
             c_sw1, c_sw2 = st.columns(2)
             with c_sw1:
@@ -242,3 +235,15 @@ else:
                     save_data(data)
                     st.rerun()
             with c_sw2:
+                req_state = st.toggle("📩 নতুন রিকোয়েস্ট চালু রাখুন", value=data["allow_requests"])
+                if req_state != data["allow_requests"]:
+                    data["allow_requests"] = req_state
+                    save_data(data)
+                    st.rerun()
+
+            st.divider()
+
+            st.subheader(f"⏳ অপেক্ষমান রিকোয়েস্ট ({len(data['pending'])}):")
+            if data["pending"]:
+                if st.button("সব পেন্ডিং রিকোয়েস্ট মুছে ফেলুন 🗑️"):
+                    data["pending"] = []
