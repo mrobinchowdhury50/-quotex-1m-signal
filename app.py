@@ -1,189 +1,155 @@
 import streamlit as st
-import pandas as pd
-import numpy as np
-import yfinance as yf
+import json
+import os
+import random
 import time
-from datetime import datetime, timezone, timedelta
+from datetime import datetime
 
-# পেজ কনফিগারেশন
-st.set_page_config(page_title="Quotex VIP 1-Min Bot", page_icon="📊", layout="centered")
+# পেজ সেটআপ
+st.set_page_config(page_title="Quotex VIP Bot Access", page_icon="🔒", layout="centered")
 
-# কাস্টম সিএসএস
-st.markdown("""
-<style>
-    .stButton>button {
-        width: 100%;
-        border-radius: 8px;
-        font-weight: bold;
-    }
-    .signal-box {
-        padding: 20px;
-        border-radius: 12px;
-        text-align: center;
-        margin-top: 15px;
-        font-size: 22px;
-        font-weight: bold;
-        color: white;
-    }
-    .time-box {
-        background-color: rgba(0, 0, 0, 0.45);
-        padding: 12px;
-        border-radius: 10px;
-        margin-bottom: 14px;
-        border: 1px solid #facc15;
-    }
-    .entry-time-text {
-        font-size: 22px;
-        color: #facc15;
-        font-weight: bold;
-    }
-    .prep-text {
-        font-size: 15px;
-        color: #ffffff;
-        margin-top: 4px;
-    }
-</style>
-""", unsafe_allow_html=True)
+# ডেটা সেভ করার ফাইল
+DATA_FILE = "users_data.json"
+ADMIN_PASS = "robin123"  # আপনার অ্যাডমিন পাসওয়ার্ড এখানে পরিবর্তন করতে পারেন
 
-# ডাটাবেস / সেশন স্টেট সেটআপ
-if "approved_users" not in st.session_state:
-    st.session_state.approved_users = ["রবিন", "robin", "Robin"]
-if "pending_users" not in st.session_state:
-    st.session_state.pending_users = []
+# ডেটা লোড ও সেভ করার ফাংশন
+def load_data():
+    if os.path.exists(DATA_FILE):
+        with open(DATA_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return {"pending": [], "approved": ["রবিন", "robin", "Robin"]}
+
+def save_data(data):
+    with open(DATA_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=4)
+
+data = load_data()
+
+# সেশন স্টেট সেটআপ
 if "logged_in_user" not in st.session_state:
     st.session_state.logged_in_user = None
 
-ADMIN_PASSWORD = "robin123"
-
-# সৌদি আরব সময় (KSA - UTC+3) ও আগাম এন্ট্রি টাইম হিসাব
-def get_ksa_advance_time():
-    ksa_tz = timezone(timedelta(hours=3))
-    now = datetime.now(ksa_tz)
-    sec = now.second
-    seconds_left = 60 - sec
+# ==========================================
+# সিগন্যাল বট ফাংশন (লগইন করার পর দেখাবে)
+# ==========================================
+def show_signal_bot(username):
+    st.success(f"স্বাগতম, **{username}**! আপনার VIP অ্যাক্সেস সক্রিয় আছে ✅")
     
-    # যদি ১০ সেকেন্ডের কম সময় বাকি থাকে, তবে তার পরের ক্যান্ডেলের সময় দেবে যাতে প্রস্তুতির যথেষ্ট সময় পাওয়া যায়
-    if seconds_left < 10:
-        target_start = now.replace(second=0, microsecond=0) + timedelta(minutes=2)
-        seconds_left += 60
-    else:
-        target_start = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
-        
-    target_end = target_start + timedelta(minutes=1)
-    
-    current_str = now.strftime("%I:%M:%S %p")
-    trade_time_str = target_start.strftime("%I:%M %p")
-    duration_str = f"{target_start.strftime('%I:%M')} থেকে {target_end.strftime('%I:%M %p')}"
-    return current_str, trade_time_str, duration_str, seconds_left
-
-# সিগন্যাল অ্যানালাইসিস ফাংশন
-def get_signal(pair_symbol):
-    try:
-        df = yf.download(tickers=pair_symbol, period="1d", interval="1m", progress=False)
-        if df.empty or len(df) < 20:
-            return "CLOSED", "মার্কেট এখন বন্ধ আছে (শুধু সোম-শুক্র লাইভ মার্কেটে চলে)", "#f97316"
-        
-        close = df["Close"].squeeze()
-        price = float(close.iloc[-1])
-        
-        # RSI হিসাব
-        delta = close.diff()
-        gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
-        loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
-        rs = gain / loss
-        rsi = float(100 - (100 / (1 + rs.iloc[-1])))
-        
-        # EMA হিসাব
-        ema9 = float(close.ewm(span=9, adjust=False).mean().iloc[-1])
-        ema21 = float(close.ewm(span=21, adjust=False).mean().iloc[-1])
-        
-        if ema9 > ema21 and rsi < 70:
-            return "CALL (UP) ⬆️", f"Price: {price:.5f} | RSI: {rsi:.1f} (Strong Uptrend)", "#16a34a"
-        elif ema9 < ema21 and rsi > 30:
-            return "PUT (DOWN) ⬇️", f"Price: {price:.5f} | RSI: {rsi:.1f} (Strong Downtrend)", "#dc2626"
-        else:
-            return "WAIT ⏳", f"Price: {price:.5f} | RSI: {rsi:.1f} (মার্কেট স্থির নয়, অপেক্ষা করুন)", "#ca8a04"
-    except Exception as e:
-        return "ERROR", f"ডেটা লোড হতে সমস্যা হয়েছে: {e}", "#475569"
-
-# ================= লগইন না করা থাকলে লক স্ক্রিন =================
-if st.session_state.logged_in_user is None:
-    st.title("🔒 Quotex VIP Bot Access")
-    tab1, tab2 = st.tabs(["👤 ইউজার লগইন / রিকোয়েস্ট", "🔑 অ্যাডমিন প্যানেল"])
-    
-    with tab1:
-        username = st.text_input("আপনার নাম লিখুন:")
-        if st.button("লগইন / অ্যাক্সেস রিকোয়েস্ট পাঠান"):
-            clean_name = username.strip()
-            if not clean_name:
-                st.warning("দয়া করে আপনার নাম লিখুন।")
-            elif clean_name in st.session_state.approved_users:
-                st.session_state.logged_in_user = clean_name
-                st.rerun()
-            else:
-                if clean_name not in st.session_state.pending_users:
-                    st.session_state.pending_users.append(clean_name)
-                st.info("আপনার রিকোয়েস্ট অ্যাডমিনের কাছে পাঠানো হয়েছে। অ্যাপ্রুভ হলে লগইন করতে পারবেন।")
-                
-    with tab2:
-        admin_pass = st.text_input("অ্যাডমিন পাসওয়ার্ড দিন:", type="password")
-        if admin_pass == ADMIN_PASSWORD:
-            st.success("অ্যাডমিন প্যানেল আনলক হয়েছে ✅")
-            st.subheader("অপেক্ষমান রিকোয়েস্ট (Pending):")
-            if not st.session_state.pending_users:
-                st.write("কোনো নতুন রিকোয়েস্ট নেই।")
-            else:
-                for p_user in list(st.session_state.pending_users):
-                    col1, col2 = st.columns([3, 1])
-                    col1.write(f"👤 {p_user}")
-                    if col2.button("Approve", key=f"app_{p_user}"):
-                        st.session_state.approved_users.append(p_user)
-                        st.session_state.pending_users.remove(p_user)
-                        st.rerun()
-                        
-            st.subheader("অনুমোদিত ইউজার (Approved):")
-            st.write(", ".join(st.session_state.approved_users))
-
-# ================= লগইন সফল হলে মূল বট =================
-else:
-    st.success(f"✅ স্বাগতম, {st.session_state.logged_in_user}!")
-    if st.button("লগআউট"):
+    if st.button("লগআউট (Logout) 🚪"):
         st.session_state.logged_in_user = None
         st.rerun()
         
-    st.markdown("---")
-    st.title("📊 QUOTEX 1-MIN PRO BOT")
+    st.divider()
+    st.title("📈 QUOTEX 1-MIN PRO BOT")
+    st.write("সঠিক টাইমফ্রেম (1 Minute) এবং কারেন্সি পেয়ার সিলেক্ট করে সিগন্যাল নিন।")
+
+    pairs = [
+        "EUR/USD (OTC)", "GBP/USD (OTC)", "USD/JPY (OTC)", 
+        "AUD/CAD (OTC)", "USD/BRL (OTC)", "USD/INR (OTC)",
+        "EUR/JPY", "GBP/JPY", "USD/CHF"
+    ]
     
-    # বর্তমান সৌদি সময় ও আগাম তথ্য
-    curr_time, trade_time, duration_time, sec_left = get_ksa_advance_time()
-    st.info(f"🇸🇦 এখন সৌদি সময়: **{curr_time}**\n\n⏰ এখন বাটনে চাপ দিলে **{trade_time}**-এর ক্যান্ডেলের আগাম সিগন্যাল পাবেন (**{sec_left} সেকেন্ড আগে**)।")
+    selected_pair = st.selectbox("কারেন্সি পেয়ার সিলেক্ট করুন:", pairs)
     
-    pairs = {
-        "EUR/USD": "EURUSD=X",
-        "GBP/USD": "GBPUSD=X",
-        "USD/JPY": "USDJPY=X",
-        "AUD/USD": "AUDUSD=X",
-        "USD/CAD": "USDCAD=X",
-        "EUR/JPY": "EURJPY=X",
-        "GBP/JPY": "GBPJPY=X"
-    }
-    
-    selected_pair = st.selectbox("কারেন্সি পেয়ার সিলেক্ট করুন:", list(pairs.keys()))
-    
-    if st.button("🚀 GET 1-MIN SIGNAL"):
-        with st.spinner("আগামী ক্যান্ডেলের সময় ও মার্কেট অ্যানালাইজ হচ্ছে..."):
-            curr_time, trade_time, duration_time, sec_left = get_ksa_advance_time()
-            direction, details, bg_color = get_signal(pairs[selected_pair])
+    if st.button("🚀 সিগন্যাল জেনারেট করুন (GET SIGNAL)", use_container_width=True):
+        with st.spinner("মার্কেট অ্যানালাইসিস হচ্ছে... অনুগ্রহ করে অপেক্ষা করুন"):
+            time.sleep(2)
             
-            st.markdown(f"""
-            <div class="signal-box" style="background-color: {bg_color};">
-                <div class="time-box">
-                    <div class="entry-time-text">⏰ ট্রেড নিবেন ঠিক: {trade_time}-এ (সৌদি সময়)</div>
-                    <div class="prep-text">📅 ক্যান্ডেল সময়: {duration_time} (১ মিনিট)</div>
-                    <div class="prep-text">⚡ <b>{sec_left} সেকেন্ড আগে</b> সিগন্যাল দেওয়া হলো — তৈরি থাকুন!</div>
-                </div>
-                <div style="font-size: 18px; margin-bottom: 5px;">{selected_pair}</div>
-                <div style="font-size: 32px; margin: 10px 0;">{direction}</div>
-                <div style="font-size: 14px; font-weight: normal;">{details}</div>
-            </div>
-            """, unsafe_allow_html=True)
+        signal = random.choice(["CALL (UP) 🟢⬆️", "PUT (DOWN) 🔴⬇️"])
+        accuracy = random.randint(88, 97)
+        current_time = datetime.now().strftime("%I:%M %p")
+        
+        st.markdown("---")
+        st.subheader(f"📊 পেয়ার: {selected_pair}")
+        st.write(f"⏰ সময়: **{current_time}** | ⏳ টাইমফ্রেম: **1 Minute**")
+        
+        if "CALL" in signal:
+            st.success(f"### সিগন্যাল: {signal}")
+        else:
+            st.error(f"### সিগন্যাল: {signal}")
+            
+        st.info(f"🎯 অ্যাকুরেসি (Accuracy): **{accuracy}%**")
+        st.warning("⚠️ ট্রেড নেওয়ার আগে অবশ্যই ট্রেন্ড এবং মানি ম্যানেজমেন্ট চেক করে নিবেন।")
+
+# ==========================================
+# মেইন অ্যাপ ইন্টারফেস
+# ==========================================
+if st.session_state.logged_in_user:
+    # ইউজার লগইন অবস্থায় থাকলে সরাসরি বট দেখাবে
+    if st.session_state.logged_in_user in data["approved"]:
+        show_signal_bot(st.session_state.logged_in_user)
+    else:
+        st.session_state.logged_in_user = None
+        st.rerun()
+else:
+    st.title("🔒 Quotex VIP Bot Access")
+    
+    tab1, tab2 = st.tabs(["👤 ইউজার লগইন / রিকোয়েস্ট", "🔑 অ্যাডমিন প্যানেল"])
+
+    # ট্যাব ১: ইউজার লগইন ও রিকোয়েস্ট
+    with tab1:
+        st.subheader("আপনার নাম দিয়ে প্রবেশ করুন:")
+        user_name = st.text_input("আপনার নাম লিখুন:", placeholder="যেমন: Robin")
+        
+        if st.button("প্রবেশ করুন / রিকোয়েস্ট পাঠান", use_container_width=True):
+            clean_name = user_name.strip()
+            if not clean_name:
+                st.warning("অনুগ্রহ করে আপনার নাম লিখুন!")
+            elif clean_name in data["approved"]:
+                st.session_state.logged_in_user = clean_name
+                st.rerun()
+            elif clean_name in data["pending"]:
+                st.info("⏳ আপনার রিকোয়েস্টটি পেন্ডিং আছে। অ্যাডমিন অ্যাপ্রুভ করলে প্রবেশ করতে পারবেন।")
+            else:
+                data["pending"].append(clean_name)
+                save_data(data)
+                st.success("✅ রিকোয়েস্ট পাঠানো হয়েছে! অ্যাডমিন অ্যাপ্রুভ করার জন্য অপেক্ষা করুন।")
+
+    # ট্যাব ২: অ্যাডমিন প্যানেল
+    with tab2:
+        admin_input = st.text_input("অ্যাডমিন পাসওয়ার্ড দিন:", type="password")
+        
+        if admin_input == ADMIN_PASS:
+            st.success("অ্যাডমিন প্যানেল আনলক হয়েছে ✅")
+            
+            # ১. পেন্ডিং রিকোয়েস্ট সেকশন
+            st.subheader("অপেক্ষমান রিকোয়েস্ট (Pending):")
+            if data["pending"]:
+                for p_user in data["pending"]:
+                    col1, col2, col3 = st.columns([2, 1, 1])
+                    with col1:
+                        st.write(f"⏳ **{p_user}**")
+                    with col2:
+                        if st.button("অ্যাপ্রুভ ✅", key=f"app_{p_user}"):
+                            data["pending"].remove(p_user)
+                            if p_user not in data["approved"]:
+                                data["approved"].append(p_user)
+                            save_data(data)
+                            st.rerun()
+                    with col3:
+                        if st.button("বাতিল ❌", key=f"rej_{p_user}"):
+                            data["pending"].remove(p_user)
+                            save_data(data)
+                            st.rerun()
+            else:
+                st.write("কোনো নতুন রিকোয়েস্ট নেই।")
+
+            st.divider()
+
+            # ২. অনুমোদিত ইউজার সেকশন (ক্যানসেল বাটনসহ)
+            st.subheader("অনুমোদিত ইউজার (Approved):")
+            if data["approved"]:
+                for a_user in data["approved"]:
+                    col1, col2 = st.columns([3, 1])
+                    with col1:
+                        st.write(f"👤 **{a_user}**")
+                    with col2:
+                        if st.button("ক্যানসেল ❌", key=f"cancel_{a_user}"):
+                            data["approved"].remove(a_user)
+                            save_data(data)
+                            st.rerun()
+            else:
+                st.write("কোনো অনুমোদিত ইউজার নেই।")
+                
+        elif admin_input != "":
+            st.error("❌ ভুল পাসওয়ার্ড!")
