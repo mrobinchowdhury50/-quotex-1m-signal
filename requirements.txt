@@ -1,4 +1,6 @@
 streamlit
-requests
+pytz
+yfinance
 pandas
 numpy
+
