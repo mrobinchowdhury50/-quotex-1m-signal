@@ -1,694 +1,210 @@
-
-import os
-import json
-from datetime import datetime
-from zoneinfo import ZoneInfo
-
-import streamlit as st
-import requests
-import pandas as pd
-import numpy as np
-
-
 # ==========================================
-# RH ROBIN QUOTEX VIP BOT
+# মার্কেট অ্যানালাইসিস ফাংশন
 # ==========================================
-
-st.set_page_config(
-    page_title="RH ROBIN QUOTEX VIP BOT",
-    page_icon="📈",
-    layout="wide"
-)
-
-API_URL = "https://otcharts.com/v1"
-DB_FILE = "users_db.json"
-
-# ADMIN PASSWORD
-ADMIN_PASSWORD = "robin123"
-
-# ONLY QUOTEX MARKETS
-MARKETS = {
-    "Quotex Real Market": "quotex_live",
-    "Quotex OTC Market": "quotex"
-}
-
-TIMEFRAMES = {
-    "1 Minute": 60,
-    "5 Minutes": 300
-}
-
-TIMEZONES = {
-    "Saudi Arabia": "Asia/Riyadh",
-    "Bangladesh": "Asia/Dhaka"
+pairs = {
+    "EUR/USD": "EURUSD=X",
+    "GBP/USD": "GBPUSD=X",
+    "USD/JPY": "USDJPY=X",
+    "AUD/USD": "AUDUSD=X",
+    "EUR/GBP": "EURGBP=X",
+    "USD/CAD": "USDCAD=X",
+    "EUR/JPY": "EURJPY=X"
 }
 
 
-# ==========================================
-# DESIGN
-# ==========================================
-
-st.markdown("""
-<style>
-.stApp {
-    background-color: #10141f;
-    color: white;
-}
-h1, h2, h3 {
-    color: #00d4ff;
-}
-div.stButton > button {
-    background: #00a6cc;
-    color: white;
-    border-radius: 9px;
-    border: none;
-    font-weight: bold;
-    width: 100%;
-}
-</style>
-""", unsafe_allow_html=True)
-
-
-# ==========================================
-# DATABASE
-# ==========================================
-
-def load_db():
-    if not os.path.exists(DB_FILE):
-        return {"users": {}}
-
+def analyze_market(ticker, timeframe):
     try:
-        with open(DB_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-
-        if "users" not in data:
-            data["users"] = {}
-
-        return data
-
-    except (json.JSONDecodeError, OSError):
-        return {"users": {}}
-
-
-def save_db(data):
-    with open(DB_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=4)
-
-
-# ==========================================
-# API CONNECTION
-# ==========================================
-
-def api_get(endpoint, api_key, params=None):
-    headers = {
-        "Authorization": f"Bearer {api_key.strip()}",
-        "User-Agent": "RH-Robin-Quotex-Bot/1.0"
-    }
-
-    try:
-        response = requests.get(
-            f"{API_URL}/{endpoint}",
-            headers=headers,
-            params=params,
-            timeout=25
+        df = yf.download(
+            ticker,
+            period="1d",
+            interval="1m",
+            progress=False,
+            auto_adjust=False
         )
 
-        if response.status_code == 401:
-            raise Exception("API Key ভুল অথবা অনুমোদিত নয়।")
-
-        if response.status_code == 403:
-            raise Exception("এই Market তোমার API Plan-এ নেই।")
-
-        if response.status_code == 429:
-            raise Exception("API Request Limit শেষ হয়েছে।")
-
-        if response.status_code == 502:
-            raise Exception("Market Server বর্তমানে পাওয়া যাচ্ছে না।")
-
-        response.raise_for_status()
-        return response.json()
-
-    except requests.exceptions.Timeout:
-        raise Exception("API Server Response দিতে দেরি করছে।")
-
-    except requests.exceptions.RequestException as e:
-        raise Exception(f"API Connection Error: {e}")
-
-    except ValueError:
-        raise Exception("API থেকে সঠিক Data পাওয়া যায়নি।")
-
-
-# ==========================================
-# CHECK QUOTEX MARKET ACCESS
-# ==========================================
-
-def get_venues(api_key):
-    data = api_get("venues", api_key)
-
-    venues = data.get("venues", [])
-
-    return {
-        item.get("id"): item.get("open", False)
-        for item in venues
-    }
-
-
-# ==========================================
-# LOAD QUOTEX PAIRS
-# ==========================================
-
-def get_symbols(api_key, venue):
-    data = api_get(
-        "symbols",
-        api_key,
-        {"venue": venue}
-    )
-
-    symbols = data.get("symbols", [])
-    result = []
-
-    for item in symbols:
-        symbol = item.get("symbol")
-
-        if not symbol:
-            continue
-
-        if item.get("open") is False:
-            continue
-
-        result.append({
-            "symbol": symbol,
-            "name": item.get("name", symbol)
-        })
-
-    return result
-
-
-# ==========================================
-# GET CANDLE DATA
-# ==========================================
-
-def get_candles(api_key, venue, symbol, timeframe):
-    data = api_get(
-        "candles",
-        api_key,
-        {
-            "venue": venue,
-            "symbol": symbol,
-            "tf": timeframe,
-            "limit": 150
-        }
-    )
-
-    candles = data.get("candles", [])
-
-    if not candles:
-        raise Exception("এই Pair-এর Candle Data পাওয়া যায়নি।")
-
-    df = pd.DataFrame(candles)
-
-    required = ["time", "open", "high", "low", "close"]
-
-    for col in required:
-        if col not in df.columns:
-            raise Exception(f"Candle Data-তে {col} নেই।")
-
-    for col in required:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-
-    df = df.dropna(subset=required)
-    df = df.sort_values("time")
-    df = df.drop_duplicates(subset=["time"])
-    df = df.reset_index(drop=True)
-
-    if len(df) < 30:
-        raise Exception("Analysis-এর জন্য পর্যাপ্ত Candle নেই।")
-
-    gaps = data.get("gaps", {})
-    missing_bars = gaps.get("missingBars", 0)
-
-    df["datetime"] = pd.to_datetime(
-        df["time"],
-        unit="s",
-        utc=True
-    )
-
-    return df, missing_bars
-
-
-# ==========================================
-# RSI + EMA
-# ==========================================
-
-def calculate_indicators(df):
-    df = df.copy()
-
-    close = df["close"]
-
-    df["EMA9"] = close.ewm(
-        span=9,
-        adjust=False
-    ).mean()
-
-    df["EMA21"] = close.ewm(
-        span=21,
-        adjust=False
-    ).mean()
-
-    delta = close.diff()
-
-    gain = delta.clip(lower=0)
-    loss = -delta.clip(upper=0)
-
-    avg_gain = gain.ewm(
-        alpha=1/14,
-        adjust=False,
-        min_periods=14
-    ).mean()
-
-    avg_loss = loss.ewm(
-        alpha=1/14,
-        adjust=False,
-        min_periods=14
-    ).mean()
-
-    rs = avg_gain / avg_loss.replace(0, np.nan)
-
-    df["RSI"] = 100 - (100 / (1 + rs))
-    df["RSI"] = df["RSI"].fillna(50)
-
-    return df
-
-
-# ==========================================
-# SIGNAL ANALYSIS
-# ==========================================
-
-def generate_signal(df):
-    df = calculate_indicators(df)
-
-    last = df.iloc[-1]
-
-    price = float(last["close"])
-    rsi = float(last["RSI"])
-    ema9 = float(last["EMA9"])
-    ema21 = float(last["EMA21"])
-    candle_open = float(last["open"])
-
-    signal = "WAIT"
-    reason = "পরিষ্কার ট্রেন্ড পাওয়া যায়নি।"
-
-    if (
-        ema9 > ema21
-        and 52 <= rsi <= 68
-        and price > candle_open
-    ):
-        signal = "CALL"
-        reason = "EMA Bullish, RSI শক্তিশালী এবং Candle উপরের দিকে।"
-
-    elif (
-        ema9 < ema21
-        and 32 <= rsi <= 48
-        and price < candle_open
-    ):
-        signal = "PUT"
-        reason = "EMA Bearish, RSI দুর্বল এবং Candle নিচের দিকে।"
-
-    return {
-        "signal": signal,
-        "price": price,
-        "rsi": rsi,
-        "ema9": ema9,
-        "ema21": ema21,
-        "reason": reason,
-        "candle_time": last["datetime"]
-    }
-
-
-# ==========================================
-# HEADER
-# ==========================================
-
-st.title("📈 RH ROBIN QUOTEX VIP BOT")
-
-st.caption(
-    "QUOTEX OTC + QUOTEX REAL MARKET"
-)
-
-st.divider()
-
-
-# ==========================================
-# SESSION
-# ==========================================
-
-if "logged_user" not in st.session_state:
-    st.session_state.logged_user = None
-
-if "admin_logged" not in st.session_state:
-    st.session_state.admin_logged = False
-
-
-# ==========================================
-# ADMIN PANEL
-# ==========================================
-
-with st.sidebar:
-    st.header("🔐 ADMIN PANEL")
-
-    admin_pass = st.text_input(
-        "Admin Password",
-        type="password"
-    )
-
-    if st.button("Admin Login"):
-        if admin_pass == ADMIN_PASSWORD:
-            st.session_state.admin_logged = True
-            st.success("Admin Login Successful")
+        if df is None or df.empty:
+            return None, "⚠️ মার্কেট ডেটা পাওয়া যাচ্ছে না (মার্কেট বন্ধ থাকতে পারে)।"
+
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.get_level_values(0)
+
+        if "Close" not in df.columns:
+            return None, "⚠️ প্রাইস ডেটা পাওয়া যায়নি।"
+
+        df = df[["Close"]].dropna()
+
+        if timeframe == "5 Minutes":
+            df = df.resample("5min").last().dropna()
+
+        if len(df) < 25:
+            return None, "⚠️ অ্যানালাইসিসের জন্য পর্যাপ্ত ক্যান্ডেল ডেটা নেই।"
+
+        close = df["Close"]
+        delta = close.diff()
+        gain = delta.clip(lower=0)
+        loss = -delta.clip(upper=0)
+
+        avg_gain = gain.ewm(alpha=1/14, min_periods=14, adjust=False).mean()
+        avg_loss = loss.ewm(alpha=1/14, min_periods=14, adjust=False).mean()
+        rs = avg_gain / avg_loss.replace(0, np.nan)
+        rsi = 100 - (100 / (1 + rs))
+        rsi_value = float(rsi.fillna(50).iloc[-1])
+
+        ema5 = close.ewm(span=5, adjust=False).mean()
+        ema10 = close.ewm(span=10, adjust=False).mean()
+        ema20 = close.ewm(span=20, adjust=False).mean()
+
+        current_price = float(close.iloc[-1])
+        candle_up = close.iloc[-1] > close.iloc[-2]
+        candle_down = close.iloc[-1] < close.iloc[-2]
+
+        if ema5.iloc[-1] > ema10.iloc[-1] and ema10.iloc[-1] > ema20.iloc[-1] and 50 <= rsi_value <= 70 and candle_up:
+            signal = "CALL (UP) 🟢⬆️"
+            trend = "Strong Uptrend 📈"
+            box_class = "signal-call"
+        elif ema5.iloc[-1] < ema10.iloc[-1] and ema10.iloc[-1] < ema20.iloc[-1] and 30 <= rsi_value <= 50 and candle_down:
+            signal = "PUT (DOWN) 🔴⬇️"
+            trend = "Strong Downtrend 📉"
+            box_class = "signal-put"
+        elif ema5.iloc[-1] > ema10.iloc[-1] and rsi_value < 68:
+            signal = "CALL (UP) 🟢⬆️"
+            trend = "Uptrend 📈"
+            box_class = "signal-call"
+        elif ema5.iloc[-1] < ema10.iloc[-1] and rsi_value > 32:
+            signal = "PUT (DOWN) 🔴⬇️"
+            trend = "Downtrend 📉"
+            box_class = "signal-put"
         else:
-            st.error("Password ভুল।")
+            signal = "WAIT 🟡⏳"
+            trend = "Sideways / No Clear Trend"
+            box_class = "signal-wait"
 
-    if st.session_state.admin_logged:
-        st.success("Admin Logged In")
+        return {
+            "signal": signal,
+            "trend": trend,
+            "box_class": box_class,
+            "price": current_price,
+            "rsi": rsi_value,
+            "ema5": float(ema5.iloc[-1]),
+            "ema10": float(ema10.iloc[-1]),
+            "ema20": float(ema20.iloc[-1]),
+        }, None
 
-        db = load_db()
+    except Exception as e:
+        return None, f"⚠️ ডেটা লোড করতে সমস্যা হয়েছে: {e}"
 
-        st.subheader("User Requests")
 
-        for username, info in list(db["users"].items()):
+@st.fragment(run_every=1)
+def live_clock_widget(tz_name):
+    tz = pytz.timezone(tz_name)
+    now = datetime.datetime.now(tz)
+    next_candle = (now + datetime.timedelta(minutes=1)).replace(second=0, microsecond=0)
+    sec_left = 60 - now.second
 
-            st.write(
-                f"{username} — {info.get('status', 'pending')}"
-            )
+    t_str = now.strftime("%I:%M:%S %p")
+    nc_str = next_candle.strftime("%I:%M:%S %p")
 
-            if info.get("status") != "approved":
+    clock_html = (
+        f"{LT}div class='clock-card'{GT}"
+        f"{LT}div style='font-size:13px;color:#94a3b8;'{GT}🕒 বর্তমান লাইভ সময়{LT}/div{GT}"
+        f"{LT}div class='time-text'{GT}{t_str}{LT}/div{GT}"
+        f"{LT}div class='candle-text'{GT}⏳ পরবর্তী ক্যান্ডেল: {nc_str} ({sec_left} সেকেন্ড বাকি){LT}/div{GT}"
+        f"{LT}/div{GT}"
+    )
+    st.markdown(clock_html, unsafe_allow_html=True)
 
-                if st.button(
-                    f"Approve {username}",
-                    key=f"approve_{username}"
-                ):
-                    db["users"][username]["status"] = "approved"
-                    save_db(db)
-                    st.rerun()
 
-            if st.button(
-                f"Remove {username}",
-                key=f"remove_{username}"
-            ):
-                db["users"].pop(username, None)
-                save_db(db)
+# ==========================================
+# ট্যাব ১: ইউজার লগইন ও সিগন্যাল বট
+# ==========================================
+with tab1:
+    if st.session_state.logged_in_user is None:
+        st.markdown(
+            f"{LT}h2 style='text-align:center;color:#00ffcc;'{GT}🚀 RH ROBIN QUOTEX VIP BOT{LT}/h2{GT}",
+            unsafe_allow_html=True
+        )
+        st.info("বট ব্যবহার করতে নিচে আপনার নাম অথবা ফোন নম্বর দিয়ে রিকোয়েস্ট পাঠান।")
+
+        user_id = st.text_input(
+            "আপনার নাম অথবা ফোন নম্বর:",
+            placeholder="যেমন: 017XXXXXXXX অথবা আপনার নাম",
+            key="user_id_input"
+        )
+
+        if st.button("🔑 প্রবেশ করুন / রিকোয়েস্ট পাঠান", key="user_login_btn"):
+            clean_id = user_id.strip()
+            if not clean_id:
+                st.warning("⚠️ অনুগ্রহ করে আপনার নাম অথবা ফোন নম্বর লিখুন!")
+            elif clean_id in db["approved"]:
+                st.session_state.logged_in_user = clean_id
                 st.rerun()
-
-
-# ==========================================
-# USER ACCESS
-# ==========================================
-
-st.subheader("👤 USER ACCESS")
-
-if st.session_state.logged_user is None:
-
-    username = st.text_input("Username")
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        if st.button("Request Access"):
-
-            if not username.strip():
-                st.error("Username লিখো।")
-
+            elif clean_id in db["pending"]:
+                st.info("⏳ আপনার রিকোয়েস্টটি পেন্ডিং আছে। এডমিন অ্যাপ্রুভ করলে আবার বাটনে ক্লিক করুন।")
             else:
-                db = load_db()
-                name = username.strip()
+                db["pending"].append(clean_id)
+                save_db(db)
+                st.success("✅ আপনার রিকোয়েস্ট এডমিনের কাছে পাঠানো হয়েছে! অনুমোদনের পর আবার ক্লিক করুন।")
+
+    else:
+        current_user = st.session_state.logged_in_user
+        if current_user not in db["approved"]:
+            st.session_state.logged_in_user = None
+            st.error("❌ আপনার অ্যাক্সেস বাতিল করা হয়েছে।")
+            st.rerun()
+
+        st.markdown(
+            f"{LT}h2 style='text-align:center;color:#00ffcc;margin-bottom:5px;'{GT}📈 RH ROBIN QUOTEX BOT{LT}/h2{GT}",
+            unsafe_allow_html=True
+        )
+
+        tz_choice = st.radio(
+            "🌐 টাইমজোন নির্বাচন করুন:",
+            ["Asia/Riyadh (সৌদি আরব)", "Asia/Dhaka (বাংলাদেশ)"],
+            horizontal=True
+        )
+
+        tz_name = "Asia/Riyadh" if "Riyadh" in tz_choice else "Asia/Dhaka"
+        live_clock_widget(tz_name)
+
+        selected_pair = st.selectbox("💱 মার্কেট পেয়ার নির্বাচন করুন:", list(pairs.keys()))
+        timeframe = st.selectbox("⏱️ টাইমফ্রেম নির্বাচন করুন:", ["1 Minute", "5 Minutes"])
+
+        if st.button("🚀 সিগন্যাল নিন", key="get_signal_btn"):
+            with st.spinner("মার্কেট বিশ্লেষণ হচ্ছে..."):
+                result, error = analyze_market(pairs[selected_pair], timeframe)
+
+            if error:
+                st.error(error)
+            elif result:
+                tz = pytz.timezone(tz_name)
+                now_sig = datetime.datetime.now(tz)
+                next_c_sig = (now_sig + datetime.timedelta(minutes=1)).replace(second=0, microsecond=0)
+                sec_l_sig = 60 - now_sig.second
 
-                if name in db["users"]:
-                    st.info("এই Username আগে থেকেই আছে।")
-                else:
-                    db["users"][name] = {
-                        "status": "pending"
-                    }
-                    save_db(db)
-
-                    st.success(
-                        "Request পাঠানো হয়েছে। Admin Approval-এর অপেক্ষা করো।"
-                    )
-
-    with col2:
-        if st.button("Check Access"):
-
-            db = load_db()
-            name = username.strip()
-
-            if name in db["users"]:
-
-                if db["users"][name]["status"] == "approved":
-                    st.session_state.logged_user = name
-                    st.rerun()
-
-                else:
-                    st.warning("তোমার Request Pending।")
-
-            else:
-                st.error("Username পাওয়া যায়নি।")
-
-    st.stop()
-
-
-# ==========================================
-# DASHBOARD
-# ==========================================
-
-st.success(
-    f"Welcome, {st.session_state.logged_user}"
-)
-
-if st.button("Logout"):
-    st.session_state.logged_user = None
-    st.rerun()
-
-
-# ==========================================
-# API KEY
-# ==========================================
-
-st.subheader("🔑 OTCHARTS API")
-
-api_key = st.text_input(
-    "তোমার API Key",
-    type="password"
-)
-
-if not api_key.strip():
-    st.info("প্রথমে API Key দাও।")
-    st.stop()
-
-
-# ==========================================
-# TIMEZONE
-# ==========================================
-
-timezone_name = st.selectbox(
-    "সময় নির্বাচন",
-    list(TIMEZONES.keys()),
-    index=0
-)
-
-local_timezone = ZoneInfo(
-    TIMEZONES[timezone_name]
-)
-
-
-# ==========================================
-# QUOTEX MARKET
-# ==========================================
-
-st.subheader("🌍 QUOTEX MARKET")
-
-market_name = st.selectbox(
-    "Quotex Market নির্বাচন করো",
-    list(MARKETS.keys())
-)
-
-venue = MARKETS[market_name]
-
-
-# ==========================================
-# LOAD PAIRS
-# ==========================================
-
-if st.button("🔄 LOAD QUOTEX PAIRS"):
-
-    try:
-        with st.spinner("Quotex Market Loading..."):
-
-            venues = get_venues(api_key)
-
-            if venue not in venues:
-                st.error("এই Quotex Market API-তে পাওয়া যায়নি।")
-
-            elif not venues[venue]:
-                st.error(
-                    "তোমার API Plan এই Market অনুমোদন করে না।"
-                )
-
-            else:
-                symbols = get_symbols(api_key, venue)
-
-                if not symbols:
-                    st.warning("কোনো Open Pair পাওয়া যায়নি।")
-
-                else:
-                    st.session_state.market_symbols = symbols
-                    st.session_state.loaded_venue = venue
-
-                    st.success(
-                        f"{len(symbols)}টি Quotex Pair পাওয়া গেছে।"
-                    )
-
-    except Exception as e:
-        st.error(str(e))
-
-
-# ==========================================
-# PAIR SELECTION
-# ==========================================
-
-symbols = st.session_state.get("market_symbols", [])
-
-if (
-    not symbols
-    or st.session_state.get("loaded_venue") != venue
-):
-    st.warning("প্রথমে LOAD QUOTEX PAIRS চাপ দাও।")
-    st.stop()
-
-
-symbol_options = {
-    f"{item['name']} ({item['symbol']})": item["symbol"]
-    for item in symbols
-}
-
-selected_pair = st.selectbox(
-    "Currency Pair",
-    list(symbol_options.keys())
-)
-
-symbol = symbol_options[selected_pair]
-
-
-# ==========================================
-# TIMEFRAME
-# ==========================================
-
-timeframe_name = st.selectbox(
-    "Timeframe",
-    list(TIMEFRAMES.keys())
-)
-
-timeframe = TIMEFRAMES[timeframe_name]
-
-
-# ==========================================
-# GET SIGNAL
-# ==========================================
-
-if st.button("🚀 GET QUOTEX SIGNAL"):
-
-    try:
-        with st.spinner("Analyzing Quotex Market..."):
-
-            df, missing_bars = get_candles(
-                api_key,
-                venue,
-                symbol,
-                timeframe
-            )
-
-            result = generate_signal(df)
-
-            candle_time = (
-                result["candle_time"]
-                .to_pydatetime()
-                .astimezone(local_timezone)
-            )
-
-            st.divider()
-            st.subheader("📊 SIGNAL RESULT")
-
-            signal = result["signal"]
-
-            if signal == "CALL":
-                st.success("🟢 CALL SIGNAL")
-
-            elif signal == "PUT":
-                st.error("🔴 PUT SIGNAL")
-
-            else:
-                st.warning("🟡 WAIT — NO TRADE")
-
-            col1, col2, col3 = st.columns(3)
-
-            col1.metric(
-                "Price",
-                f"{result['price']:.6f}"
-            )
-
-            col2.metric(
-                "RSI",
-                f"{result['rsi']:.2f}"
-            )
-
-            col3.metric(
-                "Timeframe",
-                timeframe_name
-            )
-
-            col4, col5 = st.columns(2)
-
-            col4.metric(
-                "EMA 9",
-                f"{result['ema9']:.6f}"
-            )
-
-            col5.metric(
-                "EMA 21",
-                f"{result['ema21']:.6f}"
-            )
-
-            st.write("**Market:**", market_name)
-            st.write("**Pair:**", symbol)
-            st.write(
-                "**Candle Time:**",
-                candle_time.strftime("%d-%m-%Y %I:%M:%S %p")
-            )
-            st.write("**Analysis:**", result["reason"])
-
-            if missing_bars:
                 st.warning(
-                    f"{missing_bars}টি Candle Missing পাওয়া গেছে।"
+                    f"⚡ **প্রস্তুত থাকুন!** পরবর্তী ক্যান্ডেল **{next_c_sig.strftime('%I:%M:%S %p')}** ({sec_l_sig} সেকেন্ড বাকি)।"
                 )
 
-            st.info(
-                "এই Signal সর্বশেষ পাওয়া Candle-এর Analysis। "
-                "এটি নিশ্চিত Entry Time বা লাভের নিশ্চয়তা নয়। "
-                "ট্রেডের আগে Quotex Chart-এর সঙ্গে দাম মিলিয়ে নাও।"
-            )
+                sig_html = (
+                    f"{LT}div class='{result['box_class']}'{GT}"
+                    f"{LT}p class='signal-title'{GT}{result['signal']}{LT}/p{GT}"
+                    f"{LT}p style='margin:5px 0 0 0;font-size:16px;'{GT}{result['trend']}{LT}/p{GT}"
+                    f"{LT}/div{GT}"
+                )
+                st.markdown(sig_html, unsafe_allow_html=True)
 
-    except Exception as e:
-        st.error(f"Signal Error: {e}")
+                c1, c2 = st.columns(2)
+                c1.metric("💲 বর্তমান Price", f"{result['price']:.5f}")
+                c2.metric("📊 RSI (14)", f"{result['rsi']:.2f}")
 
+                st.info(
+                    f"📈 **EMA 5:** {result['ema5']:.5f} | **EMA 10:** {result['ema10']:.5f} | **EMA 20:** {result['ema20']:.5f}"
+                )
+                st.caption("ডেটা Yahoo Finance থেকে সংগৃহীত; ট্রেডের আগে Quotex চার্টের সাথে মিলিয়ে নেবেন।")
 
-# ==========================================
-# FOOTER
-# ==========================================
-
-st.divider()
-
-st.caption(
-    "RH ROBIN QUOTEX VIP BOT | Quotex Market Analysis Only"
-)
-
-st.caption(
-    "No guaranteed accuracy. No automatic trading. "
-    "Demo account-এ পরীক্ষা করে নাও।"
-)
+        st.divider()
+        col_u1, col_u2 = st.columns((3, 1))
+        col_u1.caption(f"👤 লগইনকৃত ইউজার: {current_user}")
+        if col_u2.button("লগআউট", key="user_logout_btn"):
+            st.session_state.logged_in_user = None
+            st.rerun()
