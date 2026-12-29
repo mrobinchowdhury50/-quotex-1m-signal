@@ -193,14 +193,14 @@ else:
     tab1, tab2 = st.tabs(["👤 ইউজার লগইন / রিকোয়েস্ট", "🔑 অ্যাডমিন কন্ট্রোল প্যানেল"])
 
     with tab1:
-        st.subheader("আপনার নাম দিয়ে প্রবেশ করুন:")
-        user_name = st.text_input("আপনার নাম লিখুন (সর্বোচ্চ ২০ অক্ষর):", max_chars=20, placeholder="যেমন: Robin")
+        st.subheader("আপনার নাম অথবা ফোন নাম্বার দিয়ে প্রবেশ করুন:")
+        user_name = st.text_input("আপনার নাম অথবা ফোন নাম্বার লিখুন:", max_chars=25, placeholder="আপনার নাম অথবা ফোন নাম্বার")
 
         if st.button("প্রবেশ করুন / রিকোয়েস্ট পাঠান", use_container_width=True):
-            clean_name = re.sub(r'[^\w\s\u0980-\u09FF-]', '', user_name).strip()
+            clean_name = re.sub(r'[^\w\s\+\-\u0980-\u09FF]', '', user_name).strip()
 
             if not clean_name or len(clean_name) < 2:
-                st.warning("অনুগ্রহ করে সঠিক নাম লিখুন (কমপক্ষে ২ অক্ষর)!")
+                st.warning("অনুগ্রহ করে সঠিক নাম অথবা ফোন নাম্বার লিখুন!")
             elif clean_name in data["blocked"]:
                 st.error("🚫 আপনার অ্যাকাউন্টটি অ্যাডমিন কর্তৃক স্থায়ীভাবে ব্লক করা হয়েছে।")
             elif clean_name in data["approved"]:
@@ -226,6 +226,9 @@ else:
         if admin_input == ADMIN_PASS:
             st.success("অ্যাডমিন মাস্টার প্যানেল আনলক হয়েছে ✅")
 
+            if st.button("🔄 নতুন রিকোয়েস্ট চেক করুন (Refresh)", use_container_width=True):
+                st.rerun()
+
             st.subheader("🎛️ মাস্টার কন্ট্রোল (আপনার হাতে নিয়ন্ত্রণ):")
             c_sw1, c_sw2 = st.columns(2)
             with c_sw1:
@@ -243,7 +246,3 @@ else:
 
             st.divider()
 
-            st.subheader(f"⏳ অপেক্ষমান রিকোয়েস্ট ({len(data['pending'])}):")
-            if data["pending"]:
-                if st.button("সব পেন্ডিং রিকোয়েস্ট মুছে ফেলুন 🗑️"):
-                    data["pending"] = []
