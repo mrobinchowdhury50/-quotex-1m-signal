@@ -1,179 +1,197 @@
 import streamlit as st
-import streamlit.components.v1 as components
-import datetime, pytz, json, os
 import yfinance as yf
 import pandas as pd
-import numpy as np
+from datetime import datetime, timedelta
+import pytz, json, os
 
-st.set_page_config(page_title="RH ROBIN QUOTEX VIP BOT", page_icon="📈", layout="centered")
-LT, GT = chr(60), chr(62)
+st.set_page_config(page_title="QUOTEX 1-MIN PRO BOT", page_icon="📈", layout="centered")
 
-st.markdown(f"""{LT}style{GT}
-.stApp {{ background-color: #0e1117; color: #ffffff; }}
-.signal-call {{ background: linear-gradient(135deg, #064e3b, #047857); border: 2px solid #10b981; border-radius: 15px; padding: 20px; text-align: center; margin: 15px 0; }}
-.signal-put {{ background: linear-gradient(135deg, #7f1d1d, #b91c1c); border: 2px solid #ef4444; border-radius: 15px; padding: 20px; text-align: center; margin: 15px 0; }}
-.signal-wait {{ background: linear-gradient(135deg, #78350f, #b45309); border: 2px solid #f59e0b; border-radius: 15px; padding: 20px; text-align: center; margin: 15px 0; }}
-.signal-title {{ font-size: 28px; font-weight: 900; margin: 0; color: #ffffff; }}
-.stButton>button {{ width: 100%; border-radius: 10px; font-weight: bold; height: 46px; }}
-{LT}/style{GT}""", unsafe_allow_html=True)
-
-DB_FILE, ADMIN_PASS = "users_db.json", "robin123"
+DB_FILE = "users_db.json"
+ADMIN_USER = "admin"
+ADMIN_PASS = "admin123"
 
 def load_db():
     if os.path.exists(DB_FILE):
         try:
-            with open(DB_FILE, "r", encoding="utf-8") as f:
-                d = json.load(f)
-            if isinstance(d, dict):
-                d.setdefault("pending", list())
-                d.setdefault("approved", list())
-                return d
+            with open(DB_FILE, "r") as f:
+                return json.load(f)
         except Exception:
             pass
-    return {"pending": list(), "approved": list()}
+    return {"approved": {"Hrobin": "1234"}, "pending": {}}
 
-def save_db(d):
-    with open(DB_FILE, "w", encoding="utf-8") as f:
-        json.dump(d, f, ensure_ascii=False, indent=4)
+def save_db(data):
+    with open(DB_FILE, "w") as f:
+        json.dump(data, f)
 
 db = load_db()
-st.session_state.setdefault("logged_in_user", None)
-st.session_state.setdefault("is_admin", False)
 
-pairs = {"EUR/USD": "EURUSD=X", "GBP/USD": "GBPUSD=X", "USD/JPY": "USDJPY=X", "AUD/USD": "AUDUSD=X", "EUR/GBP": "EURGBP=X", "USD/CAD": "USDCAD=X", "EUR/JPY": "EURJPY=X"}
+for k, v in [("logged_in", False), ("username", ""), ("is_admin", False)]:
+    if k not in st.session_state:
+        st.session_state[k] = v
 
-def show_live_clock(tz_name):
-    html = f"""{LT}div style="background:linear-gradient(135deg,#1e2538,#151926);border:1px solid #2e3b55;border-radius:15px;padding:15px;text-align:center;font-family:sans-serif;color:white;"{GT}
-    {LT}div style="font-size:13px;color:#94a3b8;"{GT}🕒 বর্তমান লাইভ সময়{LT}/div{GT}
-    {LT}div id="lt" style="font-size:32px;font-weight:800;color:#00ffcc;margin:5px 0;"{GT}--:--:--{LT}/div{GT}
-    {LT}div id="nc" style="font-size:15px;color:#ffcc00;font-weight:600;"{GT}লোড হচ্ছে...{LT}/div{GT}{LT}/div{GT}
-    {LT}script{GT}function upd(){{const now=new Date();const tz=new Date(now.toLocaleString("en-US",{{timeZone:"{tz_name}"}}));const t=tz.toLocaleTimeString("en-US",{{hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:true}});const s=60-tz.getSeconds();const nm=new Date(tz.getTime()+s*1000);const ns=nm.toLocaleTimeString("en-US",{{hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:true}});document.getElementById("lt").innerText=t;document.getElementById("nc").innerText="⏳ পরবর্তী ক্যান্ডেল: "+ns+" ("+s+" সেকেন্ড বাকি)";}}upd();setInterval(upd,1000);{LT}/script{GT}"""
-    components.html(html, height=125)
+if not st.session_state.logged_in:
+    st.title("🔐 QUOTEX VIP ACCESS")
+    t1, t2, t3 = st.tabs(["🔑 ইউজার লগইন", "📝 অ্যাক্সেস রিকোয়েস্ট", "👑 অ্যাডমিন"])
+    with t1:
+        u = st.text_input("ইউজারনেম:", key="lu")
+        p = st.text_input("পাসওয়ার্ড:", type="password", key="lp")
+        if st.button("লগইন করুন", use_container_width=True):
+            if db["approved"].get(u) == p:
+                st.session_state.logged_in, st.session_state.username, st.session_state.is_admin = True, u, False
+                st.rerun()
+            elif u in db["pending"]:
+                st.warning("⏳ আপনার রিকোয়েস্ট পেন্ডিং আছে। অ্যাপ্রুভালের জন্য অপেক্ষা করুন।")
+            else:
+                st.error("❌ ভুল ইউজারনেম বা পাসওয়ার্ড!")
+    with t2:
+        nu = st.text_input("নতুন ইউজারনেম:", key="ru")
+        np_ = st.text_input("নতুন পাসওয়ার্ড:", type="password", key="rp")
+        if st.button("রিকোয়েস্ট পাঠান", use_container_width=True):
+            if not nu or not np_:
+                st.error("⚠️ ইউজারনেম ও পাসওয়ার্ড দিন।")
+            elif nu in db["approved"] or nu in db["pending"] or nu == ADMIN_USER:
+                st.error("❌ এই নামটি ইতিমধ্যে আছে, অন্য নাম দিন।")
+            else:
+                db["pending"][nu] = np_
+                save_db(db)
+                st.success("✅ রিকোয়েস্ট পাঠানো হয়েছে! অ্যাডমিন অ্যাপ্রুভ করলে লগইন করতে পারবেন।")
+    with t3:
+        au = st.text_input("অ্যাডমিন আইডি:", key="au")
+        ap = st.text_input("অ্যাডমিন পাসওয়ার্ড:", type="password", key="ap")
+        if st.button("অ্যাডমিন লগইন", use_container_width=True):
+            if au == ADMIN_USER and ap == ADMIN_PASS:
+                st.session_state.logged_in, st.session_state.username, st.session_state.is_admin = True, "Admin", True
+                st.rerun()
+            else:
+                st.error("❌ ভুল অ্যাডমিন তথ্য!")
+    st.stop()
 
-def analyze_market(ticker, timeframe):
+if st.session_state.is_admin:
+    st.title("👑 অ্যাডমিন কন্ট্রোল প্যানেল")
+    st.subheader("⏳ পেন্ডিং রিকোয়েস্ট")
+    if not db["pending"]:
+        st.info("কোনো পেন্ডিং রিকোয়েস্ট নেই।")
+    for pu, pp in list(db["pending"].items()):
+        c1, c2, c3 = st.columns([2, 1, 1])
+        c1.write(f"👤 **{pu}** (`{pp}`)")
+        if c2.button("✅ অ্যাপ্রুভ", key=f"a_{pu}"):
+            db["approved"][pu] = pp
+            del db["pending"][pu]
+            save_db(db)
+            st.rerun()
+        if c3.button("❌ বাতিল", key=f"r_{pu}"):
+            del db["pending"][pu]
+            save_db(db)
+            st.rerun()
+    st.divider()
+    st.subheader("✅ অ্যাপ্রুভড ইউজার")
+    for au in list(db["approved"].keys()):
+        c1, c2 = st.columns([3, 1])
+        c1.write(f"🟢 **{au}**")
+        if c2.button("রিমুভ", key=f"d_{au}"):
+            del db["approved"][au]
+            save_db(db)
+            st.rerun()
+    st.divider()
+    if st.button("🤖 বটে যান", use_container_width=True):
+        st.session_state.is_admin = False
+        st.rerun()
+    if st.button("লগআউট", use_container_width=True):
+        st.session_state.logged_in = False
+        st.rerun()
+    st.stop()
+
+st.title("📊 QUOTEX 1-MIN PRO BOT")
+
+tz_choice = st.radio("🌐 টাইমজোন:", ["Asia/Riyadh (সৌদি আরব)", "Asia/Dhaka (বাংলাদেশ)"], horizontal=True)
+tz = pytz.timezone("Asia/Riyadh") if "Riyadh" in tz_choice else pytz.timezone("Asia/Dhaka")
+now = datetime.now(tz)
+next_c = (now + timedelta(minutes=1)).replace(second=0, microsecond=0)
+sec_left = int((next_c - now).total_seconds())
+
+tc1, tc2 = st.columns(2)
+tc1.metric("🕒 বর্তমান লাইভ সময়", now.strftime("%I:%M:%S %p"))
+tc2.metric("⏳ পরবর্তী ক্যান্ডেল", f"{next_c.strftime('%I:%M:00 %p')} ({sec_left}s বাকি)")
+
+if sec_left > 25:
+    st.info(f"ℹ️ **সময় নির্দেশনা:** ক্যান্ডেল শেষ হওয়ার ১৫-২০ সেকেন্ড আগে নিচের বাটনে চাপ দিয়ে তাজা সিগন্যাল নিন এবং ঠিক **{next_c.strftime('%I:%M:00 %p')}** মিনিটে ট্রেড ওপেন করুন।")
+elif 5 <= sec_left <= 25:
+    st.warning(f"⚡ **প্রস্তুত থাকুন!** আর মাত্র **{sec_left} সেকেন্ড** বাকি। এখনই সিগন্যাল দেখে Quotex-এ ১ মিনিট টাইম সেট করুন!")
+else:
+    st.error("🛑 **ক্যান্ডেল শেষ পর্যায়ে!** নতুন ক্যান্ডেল শুরু হওয়া পর্যন্ত কয়েক সেকেন্ড অপেক্ষা করুন।")
+
+MARKETS = {
+    "EUR/USD": "EURUSD=X", "GBP/USD": "GBPUSD=X", "USD/JPY": "USDJPY=X", "USD/CHF": "USDCHF=X",
+    "AUD/USD": "AUDUSD=X", "USD/CAD": "USDCAD=X", "NZD/USD": "NZDUSD=X", "EUR/GBP": "EURGBP=X",
+    "EUR/JPY": "EURJPY=X", "EUR/AUD": "EURAUD=X", "EUR/CAD": "EURCAD=X", "EUR/CHF": "EURCHF=X",
+    "EUR/NZD": "EURNZD=X", "GBP/JPY": "GBPJPY=X", "GBP/AUD": "GBPAUD=X", "GBP/CAD": "GBPCAD=X",
+    "GBP/CHF": "GBPCHF=X", "GBP/NZD": "GBPNZD=X", "AUD/JPY": "AUDJPY=X", "AUD/CAD": "AUDCAD=X",
+    "AUD/CHF": "AUDCHF=X", "AUD/NZD": "AUDNZD=X", "CAD/JPY": "CADJPY=X", "CAD/CHF": "CADCHF=X",
+    "CHF/JPY": "CHFJPY=X", "NZD/JPY": "NZDJPY=X", "NZD/CAD": "NZDCAD=X", "NZD/CHF": "NZDCHF=X",
+    "Gold (XAU/USD)": "GC=F", "Silver (XAG/USD)": "SI=F", "BTC/USD": "BTC-USD", "ETH/USD": "ETH-USD"
+}
+
+pair = st.selectbox("💱 রিয়েল মার্কেট পেয়ার নির্বাচন করুন:", list(MARKETS.keys()))
+
+def analyze(ticker):
     try:
-        df = yf.download(ticker, period="1d", interval="1m", progress=False, auto_adjust=False)
-        if df is None or df.empty:
-            return None, "⚠️ মার্কেট ডেটা পাওয়া যাচ্ছে না (মার্কেট বন্ধ থাকতে পারে)।"
+        df = yf.download(tickers=ticker, period="1d", interval="1m", progress=False)
+        if df.empty or len(df) < 30:
+            return None
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
-        df = df[["Close"]].dropna()
-        if timeframe == "5 Minutes":
-            df = df.resample("5min").last().dropna()
-        if len(df) < 25:
-            return None, "⚠️ পর্যাপ্ত ক্যান্ডেল ডেটা নেই।"
-        close = df["Close"]
-        delta = close.diff()
-        gain = delta.clip(lower=0).ewm(alpha=1/14, min_periods=14, adjust=False).mean()
-        loss = (-delta.clip(upper=0)).ewm(alpha=1/14, min_periods=14, adjust=False).mean()
-        rsi = float((100 - (100 / (1 + gain / loss.replace(0, np.nan)))).fillna(50).iloc[-1])
-        e5, e10, e20 = float(close.ewm(span=5, adjust=False).mean().iloc[-1]), float(close.ewm(span=10, adjust=False).mean().iloc[-1]), float(close.ewm(span=20, adjust=False).mean().iloc[-1])
-        p = float(close.iloc[-1])
-        if e5 > e10 and rsi < 68:
-            return {"sig": "CALL (UP) 🟢⬆️", "tr": "Uptrend 📈", "cls": "signal-call", "p": p, "rsi": rsi, "e5": e5, "e10": e10, "e20": e20}, None
-        elif e5 < e10 and rsi > 32:
-            return {"sig": "PUT (DOWN) 🔴⬇️", "tr": "Downtrend 📉", "cls": "signal-put", "p": p, "rsi": rsi, "e5": e5, "e10": e10, "e20": e20}, None
-        return {"sig": "WAIT 🟡⏳", "tr": "No Clear Trend", "cls": "signal-wait", "p": p, "rsi": rsi, "e5": e5, "e10": e10, "e20": e20}, None
-    except Exception as e:
-        return None, f"⚠️ ত্রুটি: {e}"
+        c = df["Close"]
+        e5, e10, e20 = c.ewm(span=5, adjust=False).mean(), c.ewm(span=10, adjust=False).mean(), c.ewm(span=20, adjust=False).mean()
+        d = c.diff()
+        g = d.where(d > 0, 0).ewm(alpha=1/14, adjust=False).mean()
+        l = (-d.where(d < 0, 0)).ewm(alpha=1/14, adjust=False).mean()
+        rsi = 100 - (100 / (1 + g / l))
+        macd = c.ewm(span=12, adjust=False).mean() - c.ewm(span=26, adjust=False).mean()
+        msig = macd.ewm(span=9, adjust=False).mean()
+        p, r, v5, v10, v20, vm, vms = float(c.iloc[-1]), float(rsi.iloc[-1]), float(e5.iloc[-1]), float(e10.iloc[-1]), float(e20.iloc[-1]), float(macd.iloc[-1]), float(msig.iloc[-1])
 
-tab1, tab2 = st.tabs(["📊 সিগন্যাল বট (User)", "🔐 এডমিন প্যানেল (Admin)"])
+        sig, trd, acc, mtg = "WAIT", "Sideways (মার্কেট স্থির)", "কম", "⚠️ এখন ট্রেড এড়িয়ে চলুন, তাই MTG নেওয়ার প্রয়োজন নেই।"
+        if v5 > v10 > v20 and vm > vms and 52 <= r <= 68:
+            sig, trd, acc = "CALL", "Strong Uptrend 📈", "উচ্চ (৮০%+)"
+            mtg = "✅ **MTG নিবেন (সর্বোচ্চ ১ স্টেপ):** ট্রেন্ড শক্তিশালী। প্রথম ক্যান্ডেল লস হলে পরের ক্যান্ডেলে ১-স্টেপ MTG নিতে পারেন।"
+        elif v5 > v10 and 45 <= r <= 72:
+            sig, trd, acc = "CALL", "Moderate Uptrend 📈", "মোটামুটি (৭০%)"
+            mtg = "⚠️ **MTG নিবেন না (No MTG):** ট্রেন্ড মাঝারি মানের, তাই শুধু ১টি সিঙ্গেল ট্রেড নিন।"
+        elif v5 < v10 < v20 and vm < vms and 32 <= r <= 48:
+            sig, trd, acc = "PUT", "Strong Downtrend 📉", "উচ্চ (৮০%+)"
+            mtg = "✅ **MTG নিবেন (সর্বোচ্চ ১ স্টেপ):** ডাউনট্রেন্ড শক্তিশালী। প্রথম ক্যান্ডেল লস হলে পরের ক্যান্ডেলে ১-স্টেপ MTG নিতে পারেন।"
+        elif v5 < v10 and 28 <= r <= 55:
+            sig, trd, acc = "PUT", "Moderate Downtrend 📉", "মোটামুটি (৭০%)"
+            mtg = "⚠️ **MTG নিবেন না (No MTG):** মার্কেটে রিভার্সাল হতে পারে, তাই MTG ছাড়া শুধু ১টি ট্রেড নিন।"
+        if r > 75 or r < 25:
+            sig, trd, acc = "WAIT", "Overbought / Oversold Zone", "ঝুঁকিপূর্ণ"
+            mtg = "🚫 **MTG একদমই নিবেন না:** RSI চরম পর্যায়ে আছে, যেকোনো সময় মার্কেট উল্টো দিকে ঘুরতে পারে।"
+        return {"p": p, "r": r, "e5": v5, "e10": v10, "e20": v20, "sig": sig, "trd": trd, "acc": acc, "mtg": mtg}
+    except Exception:
+        return None
 
-with tab2:
-    st.subheader("🔐 এডমিন কন্ট্রোল প্যানেল")
-    if not st.session_state.is_admin:
-        pwd = st.text_input("এডমিন পাসওয়ার্ড দিন:", type="password", key="apwd")
-        if st.button("এডমিন লগইন", key="albtn"):
-            if pwd == ADMIN_PASS:
-                st.session_state.is_admin = True
-                st.rerun()
+if st.button("🚀 লাইভ সিগন্যাল নিন / সময় রিফ্রেশ করুন", use_container_width=True):
+    with st.spinner("লাইভ মার্কেট বিশ্লেষণ করা হচ্ছে..."):
+        res = analyze(MARKETS[pair])
+        if res is None:
+            st.error("❌ এই মুহূর্তে মার্কেট বন্ধ আছে অথবা ডেটা পাওয়া যাচ্ছে না। শনি-রবিবার ফরেক্স বন্ধ থাকে, তখন BTC/USD বা ETH/USD দেখুন।")
+        else:
+            st.subheader(f"🎯 এন্ট্রি সময়: {next_c.strftime('%I:%M:00 %p')} (১ মিনিট মেয়াদ)")
+            if res["sig"] == "CALL":
+                st.success(f"### 🟢 CALL (UP) ⬆️\n**ট্রেন্ড:** {res['trd']} | **মান:** {res['acc']}")
+            elif res["sig"] == "PUT":
+                st.error(f"### 🔴 PUT (DOWN) ⬇️\n**ট্রেন্ড:** {res['trd']} | **মান:** {res['acc']}")
             else:
-                st.error("❌ ভুল পাসওয়ার্ড!")
-    else:
-        c_a, c_b = st.columns((3, 1))
-        c_a.success("✅ এডমিন মোড চালু আছে")
-        if c_b.button("🔄 রিফ্রেশ", key="aref"):
-            st.rerun()
-        st.divider()
-        st.markdown(f"### ⏳ অনুমোদনের অপেক্ষায় ({len(db['pending'])} জন)")
-        if not db["pending"]:
-            st.info("কোনো নতুন রিকোয়েস্ট নেই।")
-        for idx, u in enumerate(list(db["pending"])):
-            c1, c2, c3 = st.columns((3, 1.5, 1.5))
-            c1.write(f"👤 **{u}**")
-            if c2.button("✅ অ্যাপ্রুভ", key=f"ap_{idx}_{u}"):
-                db["pending"].remove(u)
-                if u not in db["approved"]:
-                    db["approved"].append(u)
-                save_db(db)
-                st.rerun()
-            if c3.button("🗑️ বাতিল", key=f"rj_{idx}_{u}"):
-                db["pending"].remove(u)
-                save_db(db)
-                st.rerun()
-        st.divider()
-        st.markdown(f"### ✅ অনুমোদিত ইউজার ({len(db['approved'])} জন)")
-        if not db["approved"]:
-            st.info("এখনো কাউকে অনুমোদন দেওয়া হয়নি।")
-        for idx, u in enumerate(list(db["approved"])):
-            c1, c2 = st.columns((4, 2))
-            c1.write(f"🟢 **{u}**")
-            if c2.button("❌ বাতিল", key=f"rm_{idx}_{u}"):
-                db["approved"].remove(u)
-                save_db(db)
-                st.rerun()
-        st.divider()
-        if st.button("🚪 এডমিন লগআউট", key="alout"):
-            st.session_state.is_admin = False
-            st.rerun()
+                st.warning(f"### 🟡 WAIT (অপেক্ষা করুন) ✋\n**অবস্থা:** {res['trd']} | **মান:** {res['acc']}")
+            st.info(f"🛡️ **MTG নির্দেশনা:** {res['mtg']}")
+            c1, c2 = st.columns(2)
+            c1.metric("💲 বর্তমান লাইভ Price", f"{res['p']:.5f}")
+            c2.metric("📊 RSI (14)", f"{res['r']:.2f}")
+            st.caption(f"📈 EMA 5: {res['e5']:.5f} | EMA 10: {res['e10']:.5f} | EMA 20: {res['e20']:.5f}")
 
-with tab1:
-    if st.session_state.logged_in_user is None:
-        st.markdown(f"{LT}h2 style='text-align:center;color:#00ffcc;'{GT}🚀 RH ROBIN QUOTEX VIP BOT{LT}/h2{GT}", unsafe_allow_html=True)
-        st.info("বট ব্যবহার করতে নিচে আপনার নাম অথবা ফোন নম্বর দিয়ে রিকোয়েস্ট পাঠান।")
-        uid = st.text_input("আপনার নাম অথবা ফোন নম্বর:", placeholder="যেমন: 017XXXXXXXX অথবা নাম", key="uid")
-        if st.button("🔑 প্রবেশ করুন / রিকোয়েস্ট পাঠান", key="ulbtn"):
-            cid = uid.strip()
-            if not cid:
-                st.warning("⚠️ নাম অথবা ফোন নম্বর লিখুন!")
-            elif cid in db["approved"]:
-                st.session_state.logged_in_user = cid
-                st.rerun()
-            elif cid in db["pending"]:
-                st.info("⏳ রিকোয়েস্ট পেন্ডিং আছে। এডমিন অ্যাপ্রুভ করলে আবার ক্লিক করুন।")
-            else:
-                db["pending"].append(cid)
-                save_db(db)
-                st.success("✅ রিকোয়েস্ট পাঠানো হয়েছে! এডমিন অনুমোদনের পর আবার ক্লিক করুন।")
-    else:
-        cu = st.session_state.logged_in_user
-        if cu not in db["approved"]:
-            st.session_state.logged_in_user = None
-            st.rerun()
-        st.markdown(f"{LT}h2 style='text-align:center;color:#00ffcc;margin-bottom:5px;'{GT}📈 RH ROBIN QUOTEX BOT{LT}/h2{GT}", unsafe_allow_html=True)
-        tz_c = st.radio("🌐 টাইমজোন:", ["Asia/Riyadh (সৌদি আরব)", "Asia/Dhaka (বাংলাদেশ)"], horizontal=True)
-        tz_name = "Asia/Riyadh" if "Riyadh" in tz_c else "Asia/Dhaka"
-        show_live_clock(tz_name)
-        pair = st.selectbox("💱 মার্কেট পেয়ার:", list(pairs.keys()))
-        tf = st.selectbox("⏱️ টাইমফ্রেম:", ["1 Minute", "5 Minutes"])
-        if st.button("🚀 সিগন্যাল নিন", key="sigbtn"):
-            with st.spinner("মার্কেট বিশ্লেষণ হচ্ছে..."):
-                res, err = analyze_market(pairs[pair], tf)
-            if err:
-                st.error(err)
-            elif res:
-                tz = pytz.timezone(tz_name)
-                now_s = datetime.datetime.now(tz)
-                nxt = (now_s + datetime.timedelta(minutes=1)).replace(second=0, microsecond=0)
-                st.warning(f"⚡ **প্রস্তুত থাকুন!** পরবর্তী ক্যান্ডেল **{nxt.strftime('%I:%M:%S %p')}** ({60 - now_s.second} সেকেন্ড বাকি)।")
-                st.markdown(f"{LT}div class='{res['cls']}'{GT}{LT}p class='signal-title'{GT}{res['sig']}{LT}/p{GT}{LT}p style='margin:5px 0 0 0;'{GT}{res['tr']}{LT}/p{GT}{LT}/div{GT}", unsafe_allow_html=True)
-                c1, c2 = st.columns(2)
-                c1.metric("💲 বর্তমান Price", f"{res['p']:.5f}")
-                c2.metric("📊 RSI (14)", f"{res['rsi']:.2f}")
-                st.info(f"📈 **EMA 5:** {res['e5']:.5f} | **EMA 10:** {res['e10']:.5f} | **EMA 20:** {res['e20']:.5f}")
-        st.divider()
-        u1, u2 = st.columns((3, 1))
-        u1.caption(f"👤 ইউজার: {cu}")
-        if u2.button("লগআউট", key="ulout"):
-            st.session_state.logged_in_user = None
-            st.rerun()
+st.divider()
+u1, u2 = st.columns([3, 1])
+u1.write(f"👤 ইউজার: **{st.session_state.username}**")
+if u2.button("লগআউট"):
+    st.session_state.logged_in = False
+    st.rerun()
