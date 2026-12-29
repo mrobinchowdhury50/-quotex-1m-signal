@@ -1,5 +1,5 @@
 # ==========================================
-# মার্কেট অ্যানালাইসিস ফাংশন
+# মার্কেট অ্যানালাইসিস ও লাইভ ঘড়ি ফাংশন
 # ==========================================
 pairs = {
     "EUR/USD": "EURUSD=X",
@@ -10,6 +10,33 @@ pairs = {
     "USD/CAD": "USDCAD=X",
     "EUR/JPY": "EURJPY=X"
 }
+
+
+def show_live_clock(tz_name):
+    clock_html = f"""
+    {LT}div style="background: linear-gradient(135deg, #1e2538 0%, #151926 100%);
+                border: 1px solid #2e3b55; border-radius: 15px; padding: 16px;
+                text-align: center; font-family: sans-serif; color: white;"{GT}
+        {LT}div style="font-size: 13px; color: #94a3b8;"{GT}🕒 বর্তমান লাইভ সময়{LT}/div{GT}
+        {LT}div id="live_time" style="font-size: 32px; font-weight: 800; color: #00ffcc; margin: 5px 0;"{GT}--:--:--{LT}/div{GT}
+        {LT}div id="next_candle" style="font-size: 15px; color: #ffcc00; font-weight: 600;"{GT}লোড হচ্ছে...{LT}/div{GT}
+    {LT}/div{GT}
+    {LT}script{GT}
+    function updateClock() {{
+        const now = new Date();
+        const tzTime = new Date(now.toLocaleString("en-US", {{timeZone: "{tz_name}"}}));
+        const timeStr = tzTime.toLocaleTimeString("en-US", {{hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true}});
+        const secLeft = 60 - tzTime.getSeconds();
+        const nextMin = new Date(tzTime.getTime() + secLeft * 1000);
+        const nextStr = nextMin.toLocaleTimeString("en-US", {{hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true}});
+        document.getElementById("live_time").innerText = timeStr;
+        document.getElementById("next_candle").innerText = "⏳ পরবর্তী ক্যান্ডেল: " + nextStr + " (" + secLeft + " সেকেন্ড বাকি)";
+    }}
+    updateClock();
+    setInterval(updateClock, 1000);
+    {LT}/script{GT}
+    """
+    components.html(clock_html, height=130)
 
 
 def analyze_market(ticker, timeframe):
@@ -94,26 +121,6 @@ def analyze_market(ticker, timeframe):
         return None, f"⚠️ ডেটা লোড করতে সমস্যা হয়েছে: {e}"
 
 
-@st.fragment(run_every=1)
-def live_clock_widget(tz_name):
-    tz = pytz.timezone(tz_name)
-    now = datetime.datetime.now(tz)
-    next_candle = (now + datetime.timedelta(minutes=1)).replace(second=0, microsecond=0)
-    sec_left = 60 - now.second
-
-    t_str = now.strftime("%I:%M:%S %p")
-    nc_str = next_candle.strftime("%I:%M:%S %p")
-
-    clock_html = (
-        f"{LT}div class='clock-card'{GT}"
-        f"{LT}div style='font-size:13px;color:#94a3b8;'{GT}🕒 বর্তমান লাইভ সময়{LT}/div{GT}"
-        f"{LT}div class='time-text'{GT}{t_str}{LT}/div{GT}"
-        f"{LT}div class='candle-text'{GT}⏳ পরবর্তী ক্যান্ডেল: {nc_str} ({sec_left} সেকেন্ড বাকি){LT}/div{GT}"
-        f"{LT}/div{GT}"
-    )
-    st.markdown(clock_html, unsafe_allow_html=True)
-
-
 # ==========================================
 # ট্যাব ১: ইউজার লগইন ও সিগন্যাল বট
 # ==========================================
@@ -164,7 +171,7 @@ with tab1:
         )
 
         tz_name = "Asia/Riyadh" if "Riyadh" in tz_choice else "Asia/Dhaka"
-        live_clock_widget(tz_name)
+        show_live_clock(tz_name)
 
         selected_pair = st.selectbox("💱 মার্কেট পেয়ার নির্বাচন করুন:", list(pairs.keys()))
         timeframe = st.selectbox("⏱️ টাইমফ্রেম নির্বাচন করুন:", ["1 Minute", "5 Minutes"])
