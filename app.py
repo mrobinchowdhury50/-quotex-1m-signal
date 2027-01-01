@@ -1,96 +1,164 @@
-# ইনস্টল: pip install streamlit yfinance pandas
-# চালানো: streamlit run bot.py
-import hmac
-import pandas as pd
 import streamlit as st
-import yfinance as yf
+import pandas as pd
+import numpy as np
+import requests
+import time
+from datetime import datetime, timezone, timedelta
 
-ADMIN_PASS = "robin123"   # এই ফাইল কাউকে দেবেন না
+# পেজ কনফিগারেশন
+st.set_page_config(page_title="QUOTEX 1-MIN PRO BOT", page_icon="📈", layout="centered")
 
-st.set_page_config(page_title="সিগন্যাল পরীক্ষক", layout="centered")
+# --- অ্যাডমিন এবং সেশন সেটআপ ---
+ADMIN_PASSWORD = "robin123"  # আপনার পছন্দমতো পাসওয়ার্ড পরিবর্তন করে নিন
 
-if not st.session_state.get("ok"):
-    st.title("লগইন")
-    pw = st.text_input("পাসওয়ার্ড", type="password")
-    if st.button("লগইন"):
-        if hmac.compare_digest(pw.encode(), ADMIN_PASS.encode()):
-            st.session_state.ok = True
-            st.rerun()
-        st.error("পাসওয়ার্ড মেলেনি।")
-    st.stop()
+if "approved_users" not in st.session_state:
+    st.session_state.approved_users = {"robin"}  # ডিফল্ট অ্যাপ্রুভড ইউজার
+if "pending_users" not in st.session_state:
+    st.session_state.pending_users = set()
+if "current_user" not in st.session_state:
+    st.session_state.current_user = None
 
-PAIRS = {"EUR/USD": "EURUSD=X", "GBP/USD": "GBPUSD=X", "USD/JPY": "JPY=X",
-         "AUD/USD": "AUDUSD=X", "EUR/JPY": "EURJPY=X", "GBP/JPY": "GBPJPY=X",
-         "BTC/USD": "BTC-USD", "ETH/USD": "ETH-USD"}
+# --- লাইভ ঘড়ি ফাংশন (সৌদি ও বাংলাদেশ সময়) ---
+def get_live_times():
+    utc_now = datetime.now(timezone.utc)
+    ksa_time = utc_now + timedelta(hours=3)
+    bd_time = utc_now + timedelta(hours=6)
+    return ksa_time.strftime("%I:%M:%S %p"), bd_time.strftime("%I:%M:%S %p")
 
-
-@st.cache_data(ttl=20)
-def load(ticker):
-    df = yf.download(ticker, period="5d", interval="1m", progress=False, auto_adjust=False)
-    if df.empty:
-        return df
-    if isinstance(df.columns, pd.MultiIndex):
-        df.columns = df.columns.get_level_values(0)
-    df.index = pd.to_datetime(df.index, utc=True)
-    now = pd.Timestamp.now(tz="UTC")
-    # অসম্পূর্ণ ক্যান্ডেল বাদ
-    return df[df.index + pd.Timedelta(minutes=1) <= now].dropna(subset=["Open", "Close"])
-
-
-def signals(df):
-    c = df["Close"]
-    e5, e10, e20 = (c.ewm(span=n, adjust=False).mean() for n in (5, 10, 20))
-    d = c.diff()
-    gain = d.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
-    loss = (-d.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
-    rsi = 100 * gain / (gain + loss)
-    s = pd.Series(0, index=df.index)
-    s[(e5 > e10) & (e10 > e20) & rsi.between(52, 68)] = 1
-    s[(e5 < e10) & (e10 < e20) & rsi.between(32, 48)] = -1
-    s.iloc[:30] = 0
-    return s
-
-
-def backtest(df, s):
-    move = (df["Close"] - df["Open"]).shift(-1)
-    # শুধু পরের মিনিটের ক্যান্ডেল থাকলে গোনা হবে
-    gap = df.index.to_series().shift(-1) - df.index.to_series()
-    m = (s != 0) & (gap == pd.Timedelta(minutes=1))
-    wins = int(((s[m] * move[m]) > 0).sum())
-    return int(m.sum()), wins
-
-
-st.title("সিগন্যাল পরীক্ষক")
-pair = st.selectbox("পেয়ার", list(PAIRS))
-payout = st.number_input("Quotex-এর পেআউট %", 1, 100, 80)
-
-if st.button("পরীক্ষা করুন", use_container_width=True):
+# --- সিগন্যাল অ্যানালাইসিস ফাংশন (Twelve Data API) ---
+def get_signal(symbol, api_key):
+    url = f"https://twelvedata.com{symbol}&interval=1min&outputsize=30&apikey={api_key}"
     try:
-        df = load(PAIRS[pair])
+        response = requests.get(url, timeout=10).json()
+        if "values" not in response:
+            return None, response.get("message", "API Error বা লিমিট শেষ হয়েছে")
+        
+        df = pd.DataFrame(response["values"])
+        df["close"] = df["close"].astype(float)
+        df = df.iloc[::-1].reset_index(drop=True)  # পুরনো থেকে নতুন ডেটা সাজানো
+
+        # EMA 9 এবং EMA 21 ক্যালকুলেশন
+        df["EMA9"] = df["close"].ewm(span=9, adjust=False).mean()
+        df["EMA21"] = df["close"].ewm(span=21, adjust=False).mean()
+
+        # RSI (14) ক্যালকুলেশন
+        delta = df["close"].diff()
+        gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
+        loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
+        rs = gain / loss
+        df["RSI"] = 100 - (100 / (1 + rs))
+
+        last_row = df.iloc[-1]
+        price = last_row["close"]
+        ema9 = last_row["EMA9"]
+        ema21 = last_row["EMA21"]
+        rsi = last_row["RSI"]
+
+        # সিগন্যাল লজিক
+        if ema9 > ema21 and rsi < 70:
+            signal = "CALL (UP) 🟢"
+        elif ema9 < ema21 and rsi > 30:
+            signal = "PUT (DOWN) 🔴"
+        else:
+            signal = "WAIT / NO SIGNAL ⏳"
+
+        details = {
+            "price": round(price, 5),
+            "rsi": round(rsi, 2) if not np.isnan(rsi) else "N/A",
+            "ema9": round(ema9, 5),
+            "ema21": round(ema21, 5)
+        }
+        return signal, details
+
     except Exception as e:
-        st.error(f"ডেটা আনা যায়নি: {e}")
-        st.stop()
-    if len(df) < 100:
-        st.warning("যথেষ্ট ডেটা নেই। বাজার বন্ধ থাকতে পারে।")
-        st.stop()
+        return None, str(e)
 
-    s = signals(df)
-    total, wins = backtest(df, s)
-    rate = 100 * wins / total if total else 0
-    need = 100 / (1 + payout / 100)
+# ==========================================
+# মূল অ্যাপ ইন্টারফেস
+# ==========================================
+st.title("🚀 QUOTEX VIP SIGNAL BOT")
 
-    a, b, c = st.columns(3)
-    a.metric("অতীত সিগন্যাল", total)
-    b.metric("আসল জয়ের হার", f"{rate:.1f}%")
-    c.metric("লাভ করতে দরকার", f"{need:.1f}%")
+ksa_t, bd_t = get_live_times()
+st.caption(f"🇸🇦 KSA Time: **{ksa_t}** | 🇧🇩 BD Time: **{bd_t}**")
 
-    age = (pd.Timestamp.now(tz="UTC") - df.index[-1]).total_seconds()
-    if age > 120:
-        st.error("ডেটা পুরোনো। এখন কোনো সিগন্যাল নেই।")
-    elif total < 100 or rate <= need:
-        st.warning("ট্রেড নয়: অতীত ফলাফলে এই পেয়ারে লাভের প্রমাণ নেই।")
-    elif s.iloc[-1] == 0:
-        st.info("এই মুহূর্তে কোনো সিগন্যাল নেই।")
-    else:
-        st.success("UP" if s.iloc[-1] == 1 else "DOWN")
-        st.caption("শুধু ডেমোতে পরীক্ষার জন্য। অতীতের ফল ভবিষ্যতের নিশ্চয়তা নয়।")
+# --- সাইডবার: অ্যাডমিন প্যানেল ---
+with st.sidebar:
+    st.header("🔐 Admin Panel")
+    admin_pass = st.text_input("Admin Password", type="password")
+    if admin_pass == ADMIN_PASSWORD:
+        st.success("Admin Logged In")
+        
+        st.subheader("Pending Requests")
+        if st.session_state.pending_users:
+            for user in list(st.session_state.pending_users):
+                col1, col2 = st.columns([2, 1])
+                col1.write(f"👤 {user}")
+                if col2.button("Approve", key=f"app_{user}"):
+                    st.session_state.approved_users.add(user)
+                    st.session_state.pending_users.remove(user)
+                    st.rerun()
+        else:
+            st.info("কোনো পেন্ডিং রিকোয়েস্ট নেই।")
+
+        st.subheader("Approved Users")
+        st.write(list(st.session_state.approved_users))
+
+# --- ইউজার লগইন ও অ্যাক্সেস কন্ট্রোল ---
+if st.session_state.current_user is None:
+    st.subheader("🔒 VIP Access Login")
+    username = st.text_input("আপনার ইউজারনেম লিখুন:").strip().lower()
+    
+    if st.button("Login / Request Access"):
+        if not username:
+            st.warning("দয়া করে একটি নাম লিখুন।")
+        elif username in st.session_state.approved_users:
+            st.session_state.current_user = username
+            st.rerun()
+        else:
+            st.session_state.pending_users.add(username)
+            st.info(f"'{username}'-এর জন্য অ্যাক্সেস রিকোয়েস্ট পাঠানো হয়েছে। অ্যাডমিন অ্যাপ্রুভ করলে আবার Login বাটনে ক্লিক করুন।")
+
+# --- লগইন সফল হলে সিগন্যাল বট দেখাবে ---
+else:
+    user = st.session_state.current_user
+    if user not in st.session_state.approved_users:
+        st.session_state.current_user = None
+        st.rerun()
+
+    st.success(f"স্বাগতম, **{user.upper()}**! VIP অ্যাক্সেস চালু হয়েছে।")
+    if st.button("Logout"):
+        st.session_state.current_user = None
+        st.rerun()
+
+    st.divider()
+
+    # সিগন্যাল সেটিংস
+    api_key = st.text_input("Twelve Data API Key দিন:", type="password")
+    pair = st.selectbox("কারেন্সি পেয়ার সিলেক্ট করুন:", ["EUR/USD", "GBP/USD", "USD/JPY", "AUD/USD", "USD/CAD", "EUR/JPY"])
+
+    col_btn1, col_btn2 = st.columns(2)
+    analyze_btn = col_btn1.button("📊 Get 1-Min Signal", use_container_width=True)
+    refresh_btn = col_btn2.button("🔄 Refresh Time & Data", use_container_width=True)
+
+    if refresh_btn:
+        st.rerun()
+
+    if analyze_btn:
+        if not api_key:
+            st.error("দয়া করে আপনার Twelve Data API Key বসান!")
+        else:
+            with st.spinner("মার্কেট অ্যানালাইসিস হচ্ছে..."):
+                signal, info = get_signal(pair, api_key)
+                if signal:
+                    st.subheader(f"Pair: {pair}")
+                    if "CALL" in signal:
+                        st.success(f"### Signal: {signal}")
+                    elif "PUT" in signal:
+                        st.error(f"### Signal: {signal}")
+                    else:
+                        st.warning(f"### Signal: {signal}")
+                    
+                    st.write(f"**Current Price:** {info['price']} | **RSI (14):** {info['rsi']}")
+                    st.write(f"**EMA 9:** {info['ema9']} | **EMA 21:** {info['ema21']}")
+                else:
+                    st.error(f"সমস্যা হয়েছে: {info}")
